@@ -573,6 +573,22 @@ static int lg_ultrax_remote_mapping(struct hid_input *hi,
 	return 1;
 }
 
+static int lg_dinovo_mapping(struct hid_input *hi, struct hid_usage *usage,
+		unsigned long **bit, int *max)
+{
+	if ((usage->hid & HID_USAGE_PAGE) != HID_UP_LOGIVENDOR)
+		return 0;
+
+	switch (usage->hid & HID_USAGE) {
+
+	case 0x00d: lg_map_key_clear(KEY_MEDIA);	break;
+	default:
+		return 0;
+
+	}
+	return 1;
+}
+
 static int lg_wireless_mapping(struct hid_input *hi, struct hid_usage *usage,
 		unsigned long **bit, int *max)
 {
@@ -634,6 +650,101 @@ static int lg_wireless_mapping(struct hid_input *hi, struct hid_usage *usage,
 	return 1;
 }
 
+#define HID_SC_TRIM_AILERON (HID_UP_SIMULATION | 0xb1)
+#define HID_SC_TRIM_PITCH   (HID_UP_SIMULATION | 0xb9)
+#define HID_SC_THROTTLE     (HID_UP_SIMULATION | 0xbb)
+#define HID_VENDOR_USAGE_1  (HID_UP_MSVENDOR   | 0x01)
+
+#define map_abs(c) hid_map_usage(hi, usage, bit, max, EV_ABS, (c))
+#define map_key(c) hid_map_usage(hi, usage, bit, max, EV_KEY, (c))
+
+static int lg_g940_mapping(struct hid_input *hi, struct hid_field *field,
+			   struct hid_usage *usage, unsigned long **bit,
+			   int *max)
+{
+	static const u16 button_map[] = {
+		/* trigger, red FIRE button, S1-3 (top) */
+		BTN_TRIGGER, BTN_THUMB, BTN_BASE, BTN_BASE2, BTN_BASE3,
+		/* S4 (side), S5 (pinkie), press hat, trigger stage 2 */
+		BTN_THUMB2, BTN_PINKIE, BTN_TOP2, BTN_TOP,
+		/* T1-4 (on throttle handle) */
+		BTN_TRIGGER_HAPPY11, BTN_TRIGGER_HAPPY12,
+		BTN_TRIGGER_HAPPY13, BTN_TRIGGER_HAPPY14,
+		/* P1-8 (base of throttle, with LEDs) */
+		BTN_TRIGGER_HAPPY1, BTN_TRIGGER_HAPPY2, BTN_TRIGGER_HAPPY3,
+		BTN_TRIGGER_HAPPY4, BTN_TRIGGER_HAPPY5, BTN_TRIGGER_HAPPY6,
+		BTN_TRIGGER_HAPPY7, BTN_TRIGGER_HAPPY8
+	};
+
+	static const u16 vendor_1_map[] = {
+		BTN_TRIGGER_HAPPY9,  /* mode switch = 1    */
+		BTN_TRIGGER_HAPPY10, /* mode switch = 3    */
+		0, 0,                /* always 0?          */
+		0, 0,                /* pedals/throttle ok */
+		0, 0,                /* always 1?          */
+		BTN_DEAD,            /* hand sensor        */
+		0, 0                 /* always 0? / AC ok  */
+	};
+
+	switch (usage->hid) {
+	case HID_GD_X: case HID_GD_Y:
+		/* offset 0 is joystick motion; 96 is mini-stick/hat */
+		map_abs(((field->report_offset > 0) ? ABS_TILT_X : ABS_X)
+			+ usage->hid - HID_GD_X);
+		return 1;
+	case HID_GD_Z:  /* rudder pedals */
+		map_abs(ABS_RUDDER);
+		return 1;
+	case HID_GD_RX:  /* right toe brake */
+		map_abs(ABS_GAS);
+		return 1;
+	case HID_GD_RY:  /* left toe brake */
+		map_abs(ABS_BRAKE);
+		return 1;
+	case HID_GD_RZ:  /* TRIM3 (rudder trim) */
+		map_abs(ABS_RZ);
+		return 1;
+	case HID_GD_DIAL: /* index 0 is R2, 1 is R1 (front/right of throttle) */
+		map_abs(usage->usage_index ? ABS_WHEEL : ABS_MISC);
+		return 1;
+	case HID_GD_HATSWITCH: /* offset 20 on stick, 24 & 28 on throttle */
+		if (field->report_offset < 20 || field->report_offset > 28 ||
+		    field->report_offset % 4)
+			return 0;
+		usage->hat_min = field->logical_minimum;
+		usage->hat_max = field->logical_maximum;
+		map_abs(ABS_HAT0X + (field->report_offset - 20) / 2);
+		return 1;
+	case HID_SC_TRIM_AILERON:  /* TRIM1 (pitch trim!) */
+		map_abs(ABS_RX);
+		return 1;
+	case HID_SC_TRIM_PITCH:  /* TRIM2 (aileron trim!) */
+		map_abs(ABS_RY);
+		return 1;
+	case HID_SC_THROTTLE:  /* two halves; index 0 is right-hand */
+		map_abs(usage->usage_index ? ABS_Z : ABS_THROTTLE);
+		return 1;
+	default:
+		break;
+	}
+
+	if ((usage->hid & HID_USAGE_PAGE) == HID_UP_BUTTON &&
+	    usage->usage_index < ARRAY_SIZE(button_map) &&
+	    button_map[usage->usage_index] != 0) {
+		map_key(button_map[usage->usage_index]);
+		return 1;
+	}
+
+	if (usage->hid == HID_VENDOR_USAGE_1 &&
+	    usage->usage_index < ARRAY_SIZE(vendor_1_map) &&
+	    vendor_1_map[usage->usage_index] != 0) {
+		map_key(vendor_1_map[usage->usage_index]);
+		return 1;
+	}
+
+	return 0;
+}
+
 static int lg_input_mapping(struct hid_device *hdev, struct hid_input *hi,
 		struct hid_field *field, struct hid_usage *usage,
 		unsigned long **bit, int *max)
@@ -657,7 +768,15 @@ static int lg_input_mapping(struct hid_device *hdev, struct hid_input *hi,
 			lg_ultrax_remote_mapping(hi, usage, bit, max))
 		return 1;
 
+	if (hdev->product == USB_DEVICE_ID_DINOVO_MINI_RECEIVER_MOUSE_DEV &&
+			lg_dinovo_mapping(hi, usage, bit, max))
+		return 1;
+
 	if ((drv_data->quirks & LG_WIRELESS) && lg_wireless_mapping(hi, usage, bit, max))
+		return 1;
+
+	if (hdev->product == USB_DEVICE_ID_LOGITECH_FLIGHT_SYSTEM_G940 &&
+	    lg_g940_mapping(hi, field, usage, bit, max))
 		return 1;
 
 	if ((hid & HID_USAGE_PAGE) != HID_UP_BUTTON)
@@ -753,6 +872,60 @@ static int lg_raw_event(struct hid_device *hdev, struct hid_report *report,
 	return 0;
 }
 
+#define g940_validate_leds() hid_validate_values(hdev, HID_FEATURE_REPORT, \
+		3, 0, 15)
+
+struct g940_led {
+	struct led_classdev cdev;
+	unsigned int index;
+};
+
+static int lg_g940_led_set(struct led_classdev *cdev, enum led_brightness value)
+{
+	struct g940_led *led = container_of(cdev, struct g940_led, cdev);
+	struct device *dev = cdev->dev->parent;
+	struct hid_device *hdev = to_hid_device(dev);
+	struct hid_report *report;
+
+	if (cdev->flags & LED_UNREGISTERING) {
+		/* hdev is invalid and the device will turn off LEDs anyway */
+		return -ENODEV;
+	}
+
+	report = g940_validate_leds();
+
+	if (!report) {
+		hid_err(hdev, "LED feature report invalid");
+		return -ENODEV;
+	}
+	report->field[0]->value[led->index] = value ? 1 : 0;
+	hid_hw_request(hdev, report, HID_REQ_SET_REPORT);
+	return 0;
+}
+
+static enum led_brightness lg_g940_led_get(struct led_classdev *cdev)
+{
+	struct g940_led *led = container_of(cdev, struct g940_led, cdev);
+	struct device *dev = cdev->dev->parent;
+	struct hid_device *hdev = to_hid_device(dev);
+	struct hid_report *report;
+
+	if (cdev->flags & LED_UNREGISTERING) {
+		/* hdev is invalid and the device will turn off LEDs anyway */
+		return LED_OFF;
+	}
+
+	report = g940_validate_leds();
+
+	if (!report) {
+		hid_err(hdev, "LED feature report invalid");
+		return LED_OFF;
+	}
+	hid_hw_request(hdev, report, HID_REQ_GET_REPORT);
+	hid_hw_wait(hdev);
+	return report->field[0]->value[led->index] ? LED_ON : LED_OFF;
+}
+
 static int lg_probe(struct hid_device *hdev, const struct hid_device_id *id)
 {
 	struct usb_interface *iface;
@@ -834,6 +1007,52 @@ static int lg_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		kfree(buf);
 	}
 
+	if (hdev->product == USB_DEVICE_ID_LOGITECH_FLIGHT_SYSTEM_G940) {
+		struct hid_report *report;
+		struct g940_led *leds;
+		unsigned int i;
+
+		report = g940_validate_leds();
+		if (!report) {
+			ret = -ENODEV;
+			goto err_free;
+		}
+		leds = devm_kcalloc(&hdev->dev, 16, sizeof(struct g940_led),
+				    GFP_KERNEL);
+		if (!leds) {
+			ret = -ENOMEM;
+			goto err_free;
+		}
+		/* P1-8 red followed by P1-8 green (set both on for amber) */
+		for (i = 0; i < 16; i++) {
+			leds[i].index = i;
+			leds[i].cdev.name =
+				devm_kasprintf(&hdev->dev, GFP_KERNEL,
+					       "g940:%s:P%u",
+					       i > 7 ? "green" : "red",
+					       (i % 8) + 1);
+			if (!leds[i].cdev.name) {
+				ret = -ENOMEM;
+				goto err_free;
+			}
+			leds[i].cdev.max_brightness = LED_ON;
+			leds[i].cdev.flags = LED_HW_PLUGGABLE;
+			leds[i].cdev.brightness_get = lg_g940_led_get;
+			leds[i].cdev.brightness_set_blocking = lg_g940_led_set;
+			devm_led_classdev_register(&hdev->dev, &leds[i].cdev);
+			/* switch greens on */
+			report->field[0]->value[i] = i > 7 ? 1 : 0;
+		}
+
+		/* With no LED I/O, the device would do a pretty startup
+		 * animation from all red to all green when plugged in.
+		 * Unfortunately the initial reads during led_classdev_register
+		 * freeze the animation at all red. We could defer such reads,
+		 * but it's a lot simpler to just set all green now.
+		 */
+		hid_hw_request(hdev, report, HID_REQ_SET_REPORT);
+	}
+
 	if (drv_data->quirks & LG_FF)
 		ret = lgff_init(hdev);
 	else if (drv_data->quirks & LG_FF2)
@@ -865,13 +1084,21 @@ static void lg_remove(struct hid_device *hdev)
 }
 
 static const struct hid_device_id lg_devices[] = {
+	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_MX3000_RECEIVER),
+		.driver_data = LG_RDESC | LG_WIRELESS },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_S510_RECEIVER),
+		.driver_data = LG_RDESC | LG_WIRELESS },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_S510_RECEIVER_2),
 		.driver_data = LG_RDESC | LG_WIRELESS },
 
 	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_LOGITECH_RECEIVER),
 		.driver_data = LG_BAD_RELATIVE_KEYS },
 
 	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_DINOVO_DESKTOP),
+		.driver_data = LG_DUPLICATE_USAGES },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_DINOVO_EDGE_RECEIVER_MOUSE_DEV),
+		.driver_data = LG_DUPLICATE_USAGES },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_DINOVO_MINI_RECEIVER_MOUSE_DEV),
 		.driver_data = LG_DUPLICATE_USAGES },
 
 	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_LOGITECH_ELITE_KBD),

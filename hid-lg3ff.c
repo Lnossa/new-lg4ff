@@ -145,7 +145,7 @@ int lg3ff_init(struct hid_device *hid)
 	if (test_bit(FF_AUTOCENTER, dev->ffbit))
 		dev->ff->set_autocenter = hid_lg3ff_set_autocenter;
 
-	hid_info(hid, "Force feedback for Logitech Flight System G940 by Gary Stein <LordCnidarian@gmail.com>\n");
+	hid_info(hid, "Updated force feedback for Logitech Flight System G940 by Gary Stein <LordCnidarian@gmail.com>.\n");
 	return 0;
 }
 
